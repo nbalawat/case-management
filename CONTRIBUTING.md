@@ -63,20 +63,24 @@ repeated id or path.
   one `main` brought in). If your file used a number `main` already has, rename it and its `revision` to a time
   id first. Then run `python -m app.migrate check` again.
 
-## What CI runs
+## Checks: run on the Mac Mini, not on GitHub
 
-The platform is not in production yet, so to keep GitHub Actions costs down a pull request runs only the quick
-checks (`ci.yml`): the migration check, every backend test that does not drive the whole seeded application over
-HTTP (`pytest -m "not app"`; tests using the `client` fixture are marked `app` automatically), frontend lint, tests
-and build, the compose file, and the Helm renders. The full suite (`full-suite.yml`: every backend test on SQLite,
-again on Temporal, on the real services, both images, the charts on kind) runs every Monday on `main`, before every
-release (`release.yml` publishes nothing unless it passes), and on demand: Actions > Full suite > Run workflow, on
-your branch. Run it on demand before merging anything risky. Locally, `uv run pytest` still runs everything.
+No GitHub Actions run tests or checks. Both suites run in Docker on the Mac Mini, in this project's folder
+(`/Users/naveenbalawat/development/case-management`); see `checks/README.md`.
+
+- `make check` (`python3 checks/run.py quick`), the small check: migrations, backend tests that do not use the
+  seeded-app `client` fixture (tests using it are marked `app` automatically), frontend lint, tests and build, the
+  compose file and the Helm renders.
+- `make check-full` (`python3 checks/run.py full`), the full suite: also every backend test on SQLite, on Temporal
+  and on the real services, both images, the IaC checks, strict chart schemas with Trivy, and the charts on kind.
+  Weekly, before every release, and before merging anything risky.
+
+Each run writes `.checks/results/<time>-<suite>/summary.md`.
 
 ## Before you merge a pull request
 
-1. Merge the latest `main` into your branch and push, so CI runs on what `main` will actually become.
-2. Wait for every check to pass on that push, then merge.
+1. Merge the latest `main` into your branch, so the check runs on what `main` will actually become.
+2. Run the small check on the Mac Mini on that commit (`make check`); merge once it passes.
 
 When `main` moves and an open pull request now conflicts with it, the "Flag pull requests that conflict with
 main" workflow comments on it and adds the `conflicts-with-main` label, because GitHub runs no checks on a

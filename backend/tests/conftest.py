@@ -226,8 +226,8 @@ def _restore_engine(previous) -> None:
 
 # ---- what a pull request runs ---------------------------------------------------------------------------------------
 # Tests that drive the whole seeded application over HTTP (the `client` fixture) are marked `app`. A pull request runs
-# `pytest -m "not app"`, the quick checks; the full suite (every test, on SQLite, on Temporal and on the real
-# services) runs weekly, on demand and before every release (.github/workflows/full-suite.yml).
+# `pytest -m "not app"` in the small check; the full suite (every test, on SQLite, on Temporal and on the real
+# services) runs weekly and before every release. Both run on the Mac Mini: see checks/README.md.
 
 def pytest_configure(config):
     config.addinivalue_line("markers", "app: drives the whole seeded application over HTTP (the full suite runs these)")

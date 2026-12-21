@@ -1,5 +1,5 @@
-# Release the application image when a version tag (v1.2.3) is pushed. The full suite (full-suite.yml) runs first and
-# must pass; then:
+# Release the application image when a version tag (v1.2.3) is pushed. Before tagging, run the full suite on the
+# Mac Mini (`python3 checks/run.py full`, see checks/README.md) on the commit you tag; then this workflow will:
 #   build, scan with Trivy (fail on fixable HIGH or CRITICAL), push to GHCR, sign keyless with cosign (GitHub OIDC,
 #   no keys to manage), attach an SPDX SBOM and SLSA build provenance, then open a pull request that releases the new
 #   version to the dev stamps (deploy/environments/dev). Argo CD deploys it once that pull request merges.
@@ -21,13 +21,8 @@ env:
   REGISTRY: ghcr.io
 
 jobs:
-  full-suite:
-    name: The full suite passes on this tag
-    uses: ./.github/workflows/full-suite.yml
-
   image:
     name: Build, scan, sign and attest the image
-    needs: full-suite
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:

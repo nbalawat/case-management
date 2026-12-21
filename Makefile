@@ -73,6 +73,12 @@ migration:       ## After changing a model: make migration m="what changed" writ
 test:
 	cd backend && uv run pytest -q
 
+check:           ## The small check, in Docker (checks/README.md): run it before merging any pull request
+	python3 checks/run.py quick
+
+check-full:      ## The full suite, in Docker: weekly and before every release
+	python3 checks/run.py full
+
 seed:            ## Reset the demo data
 	cd backend && uv run python -m app.seed
 

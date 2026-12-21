@@ -35,3 +35,6 @@ deploy/flink/jobs/
 .schemas/
 data/schemas/
 data/loadtest/
+
+# Local checks (checks/run.py): caches and results, Linux-only
+.checks/
