@@ -63,6 +63,16 @@ repeated id or path.
   one `main` brought in). If your file used a number `main` already has, rename it and its `revision` to a time
   id first. Then run `python -m app.migrate check` again.
 
+## What CI runs
+
+The platform is not in production yet, so to keep GitHub Actions costs down a pull request runs only the quick
+checks (`ci.yml`): the migration check, every backend test that does not drive the whole seeded application over
+HTTP (`pytest -m "not app"`; tests using the `client` fixture are marked `app` automatically), frontend lint, tests
+and build, the compose file, and the Helm renders. The full suite (`full-suite.yml`: every backend test on SQLite,
+again on Temporal, on the real services, both images, the charts on kind) runs every Monday on `main`, before every
+release (`release.yml` publishes nothing unless it passes), and on demand: Actions > Full suite > Run workflow, on
+your branch. Run it on demand before merging anything risky. Locally, `uv run pytest` still runs everything.
+
 ## Before you merge a pull request
 
 1. Merge the latest `main` into your branch and push, so CI runs on what `main` will actually become.

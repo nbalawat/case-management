@@ -8,15 +8,12 @@
 name: Deploy test
 
 on:
-  pull_request:
-    paths: ["deploy/**", "Dockerfile", "backend/**", "frontend/**", ".github/workflows/deploy-test.yml"]
-  push:
-    branches: [main]
-    paths: ["deploy/**", "Dockerfile", "backend/**", "frontend/**", ".github/workflows/deploy-test.yml"]
+  # Part of the full suite (full-suite.yml): weekly, on demand and before every release. Not on each pull request.
+  workflow_call:
   workflow_dispatch:
 
 concurrency:
-  group: deploy-test-${{ github.ref }}
+  group: deploy-test-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: true
 
 permissions:
