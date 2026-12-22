@@ -252,7 +252,7 @@ def test_two_customer_records_are_only_questioned_when_more_than_the_name_agrees
     w.resolve()
     [q] = w.open("duplicate_customer")  # the question the data no longer supports is withdrawn
     resolution.decide(w.s, q["id"], PERSONAS["tara"], True)
-    assert resolution.duplicates_of(w.s, "P1") == [{"party_id": "P3", "name": "Ada Stone (P3)", "status": "same", "score": 0.85, "candidate_id": q["id"]}]
+    assert resolution.duplicates_of(w.s, "P1") == [{"party_id": "P3", "name": "Ada Stone (P3)", "status": "same", "score": 0.85, "reasons": ["Same name", "Same country", "Same occupation"], "candidate_id": q["id"]}]
     assert resolution.duplicates_of(w.s, "P3")[0]["party_id"] == "P1" and resolution.duplicates_of(w.s, "P2") == []
     assert w.s.scalar(select(func.count()).select_from(m.Party)) == 5  # confirming links the records; it never deletes one
 
@@ -463,3 +463,5 @@ def test_the_demo_customer_onboarded_twice_is_found_by_its_ssn_and_birthday(clie
         [q] = [q for q in resolution.questions(s) if q["kind"] == "duplicate_customer" and REOPENED["meridian"] in q["right"]]
         assert q["score"] >= 0.9 and {"Same US Social Security or taxpayer number", "Same date of birth", "Same address"} <= set(q["reasons"])
         assert q["reasons"][0].startswith("Names are")  # written with a middle initial, so the name alone would never have found it
+        [mine] = [d for d in resolution.duplicates_of(s, q["left_ref"]["id"]) if d["candidate_id"] == q["id"]]
+        assert mine["reasons"] == q["reasons"]  # the customer page says why it asks
