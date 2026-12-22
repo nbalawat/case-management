@@ -252,7 +252,7 @@ def test_two_customer_records_are_only_questioned_when_more_than_the_name_agrees
     w.resolve()
     [q] = w.open("duplicate_customer")  # the question the data no longer supports is withdrawn
     resolution.decide(w.s, q["id"], PERSONAS["tara"], True)
-    assert resolution.duplicates_of(w.s, "P1") == [{"party_id": "P3", "name": "Ada Stone (P3)", "status": "same", "score": 0.85, "candidate_id": q["id"]}]
+    assert resolution.duplicates_of(w.s, "P1") == [{"party_id": "P3", "name": "Ada Stone (P3)", "status": "same", "score": 0.85, "reasons": ["Same name", "Same country", "Same occupation"], "candidate_id": q["id"]}]
     assert resolution.duplicates_of(w.s, "P3")[0]["party_id"] == "P1" and resolution.duplicates_of(w.s, "P2") == []
     assert w.s.scalar(select(func.count()).select_from(m.Party)) == 5  # confirming links the records; it never deletes one
 
