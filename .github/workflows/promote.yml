@@ -29,7 +29,7 @@ jobs:
         name: The version running in ${{ inputs.from }}
         env: {FROM: "${{ inputs.from }}"}
         run: echo "version=$(python3 deploy/scripts/set-release.py "$FROM" --show)" >> "$GITHUB_OUTPUT"
-      - uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab
       - name: The image is signed by this repository's release workflow
         env:
           VERSION: ${{ steps.version.outputs.version }}
@@ -42,7 +42,7 @@ jobs:
       - name: Set it on every ${{ inputs.to }} stamp
         env: {TO: "${{ inputs.to }}", VERSION: "${{ steps.version.outputs.version }}"}
         run: python3 deploy/scripts/set-release.py "$TO" "$VERSION"
-      - uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1
+      - uses: peter-evans/create-pull-request@197560e40247a4a511e4a792e6dbcfbcabd37b03
         with:
           branch: release/${{ inputs.to }}-${{ steps.version.outputs.version }}
           title: Promote ${{ steps.version.outputs.version }} from ${{ inputs.from }} to ${{ inputs.to }}
