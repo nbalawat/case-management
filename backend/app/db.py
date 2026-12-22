@@ -19,7 +19,7 @@ class Base(DeclarativeBase):
 
 def make_engine(url: str | None = None):
     url = url or settings.database_url
-    kwargs = {"connect_args": {"check_same_thread": False}} if url.startswith("sqlite") else {}
+    kwargs = {"connect_args": {"check_same_thread": False}} if url.startswith("sqlite") else {"pool_pre_ping": True}  # replace connections a database restart killed
     if url.startswith("sqlite:///") and ":memory:" not in url:
         Path(url.removeprefix("sqlite:///")).parent.mkdir(parents=True, exist_ok=True)  # fresh checkout has no data/
     if url in ("sqlite://", "sqlite:///:memory:"):

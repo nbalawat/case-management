@@ -26,6 +26,9 @@ backbone-cdc:    ## Docker: the same, with Debezium publishing the outbox instea
 full:            ## Docker: the demo with Kafka, the Iceberg lake, OpenSearch, the graph engine (Apache AGE) and Temporal
 	EVENT_BUS_URL=kafka://kafka:9092 LAKE_CATALOG='$(LAKE)' SEARCH_URL=opensearch://opensearch:9200 GRAPH_URL=$(GRAPH) TEMPORAL_URL=temporal://temporal:7233 docker compose --profile backbone --profile search --profile graph --profile durable up --build
 
+shared:          ## Docker: the full demo on services shared by every project on this machine (http://localhost:38002)
+	docker compose --env-file "$(SHARED_ENV)" -f docker-compose.yml -f docker-compose.shared.yml up --build -d
+
 observability:   ## Docker: everything in `full`, plus Prometheus (http://localhost:9090), Grafana (http://localhost:3000) and Jaeger (http://localhost:16686)
 	EVENT_BUS_URL=kafka://kafka:9092 LAKE_CATALOG='$(LAKE)' SEARCH_URL=opensearch://opensearch:9200 GRAPH_URL=$(GRAPH) TEMPORAL_URL=temporal://temporal:7233 OTEL_EXPORTER_OTLP_ENDPOINT=http://jaeger:4318 LOG_FORMAT=json docker compose --profile backbone --profile search --profile graph --profile durable --profile observability up --build
 

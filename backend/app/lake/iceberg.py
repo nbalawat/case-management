@@ -39,6 +39,8 @@ class IcebergStore:
         if not isinstance(properties, dict) or not properties.get("type"):
             raise LakeError('LAKE_CATALOG must be a JSON object naming the catalog, for example {"type": "rest", "uri": "https://..."}')
         self._prefix = namespace_prefix
+        if properties["type"] == "sql":  # replace connections that died, for example when the database restarted
+            properties = {"pool_pre_ping": "true", **properties}
         self.url = f"{properties['type']} catalog"  # where it lives is the operator's business, and may carry credentials
         try:
             self._catalog = load_catalog("caseforge", **{k: str(v) for k, v in properties.items()})
