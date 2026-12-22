@@ -236,6 +236,8 @@ def main(argv: list[str]) -> int:
                 break
     except KeyboardInterrupt:
         print("\nInterrupted; cleaning up.")
+        rows.append({"stage": stage.name, "what": stage.what, "passed": False, "seconds": 0, "log": f"{stage.name}.log",
+                     "last_line": "interrupted before it finished", "tests": ""})
     finally:
         with (results / "cleanup.log").open("w") as log:
             clean_up(log)

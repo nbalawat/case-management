@@ -30,6 +30,9 @@ services:
       HOME: /work/.checks/cache/home
       CHECKS_RESULTS: ${CHECKS_RESULTS:-/work/.checks/results/latest}
       CASEFORGE_NO_DOTENV: "1"
+      # pytest-xdist workers per stage. Each builds its own seeded app, so more workers cost Docker memory (16 GB is
+      # shared by every project on the Mac): 6 keeps the whole-suite stages near 4 GiB.
+      CHECKS_WORKERS: ${CHECKS_WORKERS:-6}
     profiles: [toolbox]
 
   postgres:

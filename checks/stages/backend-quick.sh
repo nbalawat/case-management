@@ -4,4 +4,4 @@
 set -euo pipefail
 cd /work/backend
 uv sync --frozen --quiet
-uv run --frozen pytest -q -n auto --dist loadfile --durations=15 -m "not app"
+uv run --frozen pytest -q -rfE -n "${CHECKS_WORKERS:-6}" --dist loadfile --durations=15 -m "not app"
