@@ -144,8 +144,13 @@ def test_counts(log: str) -> str:
     """pytest's and vitest's own totals from a stage's log, so a pass that skipped tests says so."""
     found = []
     for line in log.splitlines():
+        line = re.sub(r"\x1b\[[0-9;]*m", "", line)
         if re.search(r"\d+ (passed|failed)", line) and (" in " in line or "Tests" in line):
-            found.append(re.sub(r"\x1b\[[0-9;]*m", "", line).strip(" =").split(" in ")[0])
+            found.append(line.strip(" =").split(" in ")[0])
+        elif re.match(r"Ran \d+ tests?", line):
+            found.append(line.split(" in ")[0])
+        elif re.match(r"(OK|FAILED)( \(.*\))?$", line.strip()) and found and found[-1].startswith("Ran "):
+            found[-1] += f" {line.strip()}"  # unittest: "Ran 54 tests" then "OK (skipped=2)"
     return "; ".join(found[-3:])
 
 
@@ -174,8 +179,9 @@ def main(argv: list[str]) -> int:
     p.add_argument("--fail-fast", action="store_true", help="stop at the first failing stage")
     p.add_argument("--rebuild", action="store_true", help="build the toolbox image again (after a tool version changes)")
     p.add_argument("--force", action="store_true", help="run the full suite even if other projects are using a lot of Docker memory")
-    p.add_argument("--max-other-gib", type=float, default=float(os.getenv("CHECKS_MAX_OTHER_GIB", "6")),
-                   help="the full suite waits for you if other projects' containers use more than this (default 6 GiB)")
+    p.add_argument("--max-other-gib", type=float, default=float(os.getenv("CHECKS_MAX_OTHER_GIB", "0")) or None,
+                   help="the full suite waits for you if other projects' containers use more than this "
+                        "(default: Docker's memory less 10.5 GiB, which the full suite needs at its peak)")
     a = p.parse_args(argv)
     if a.list:
         for s in STAGES:
@@ -193,6 +199,9 @@ def main(argv: list[str]) -> int:
     if sh(["docker", "info"], capture_output=True).returncode != 0:
         print("Docker is not running. Start Docker Desktop and try again.")
         return 2
+    if a.max_other_gib is None:
+        total = _gib(out(["docker", "info", "--format", "{{.MemTotal}}"]) + "B")
+        a.max_other_gib = max(total - 10.5, 2.0)
     if a.suite == "full" and not a.force:
         used, names = others_memory()
         if used > a.max_other_gib:

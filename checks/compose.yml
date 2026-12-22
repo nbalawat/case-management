@@ -31,7 +31,7 @@ services:
       CHECKS_RESULTS: ${CHECKS_RESULTS:-/work/.checks/results/latest}
       CASEFORGE_NO_DOTENV: "1"
       # pytest-xdist workers per stage. Each builds its own seeded app, so more workers cost Docker memory (16 GB is
-      # shared by every project on the Mac): 6 keeps the whole-suite stages near 4 GiB.
+      # shared by every project on the Mac): with 6, the full suite peaked at about 6.5 GiB.
       CHECKS_WORKERS: ${CHECKS_WORKERS:-6}
     profiles: [toolbox]
 
@@ -101,5 +101,7 @@ services:
 
   fakegcs:
     image: fsouza/fake-gcs-server:1.52.2
-    command: [-scheme, http, -port, "4443", -backend, memory, -public-host, "fakegcs:4443"]
+    # The external URL is where it tells clients to send uploads; without it that is 0.0.0.0, which only works when the
+    # client shares the emulator's host.
+    command: [-scheme, http, -port, "4443", -backend, memory, -public-host, "fakegcs:4443", -external-url, "http://fakegcs:4443"]
     profiles: [services]
