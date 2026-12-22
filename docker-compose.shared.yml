@@ -1,0 +1,33 @@
+# Overlay: the demo on services shared by every project on the machine, instead of its own Postgres, Kafka, OpenSearch,
+# graph engine, Temporal, Jaeger and Marquez. Start it with `make shared SHARED_ENV=/path/to/case-management.env`; that
+# file sets PGUSER, PGPASSWORD and the other names used below. It needs a second database, case-management-graph, and a
+# role caseforge_app without a login that PGUSER may switch to.
+x-shared: &shared
+  environment: &shared-env
+    DATABASE_URL: postgresql+psycopg://${PGUSER}:${PGPASSWORD}@${PGHOST}:${PGPORT}/${PGDATABASE}
+    GRAPH_URL: age://${PGUSER}:${PGPASSWORD}@${PGHOST}:${PGPORT}/${PGDATABASE}-graph
+    LAKE_CATALOG: '{"type":"sql","uri":"postgresql+psycopg://${PGUSER}:${PGPASSWORD}@${PGHOST}:${PGPORT}/${PGDATABASE}","warehouse":"file:///app/data/warehouse"}'
+    EVENT_BUS_URL: kafka://${KAFKA_BOOTSTRAP_SERVERS}
+    SEARCH_URL: opensearch://shared-opensearch:9200
+    TEMPORAL_URL: temporal://${TEMPORAL_ADDRESS}
+    OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT}
+    LINEAGE_URL: ${OPENLINEAGE_URL}/api/v1/lineage
+  networks: [default, shared-services]
+  mem_limit: 2g
+
+services:
+  db: {profiles: [own-backends]}
+  app:
+    <<: *shared
+    depends_on: !reset {}
+    ports: !override ["127.0.0.1:${APP_PORT:-38002}:8000"]
+  worker:
+    <<: *shared
+    profiles: !reset []
+    depends_on: !override {app: {condition: service_healthy}}
+  durable-worker:
+    <<: *shared
+    profiles: !reset []
+    depends_on: !override {app: {condition: service_healthy}}
+networks:
+  shared-services: {external: true}

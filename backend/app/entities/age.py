@@ -45,7 +45,7 @@ def _ids(path: str) -> list[str]:
 class AgeGraph:
     def __init__(self, dsn: str, timeout_ms: int = 3000) -> None:
         self.dsn, self.timeout_ms = dsn, timeout_ms
-        self._ready = False
+        self._ready, self._can_load = False, True
 
     @contextmanager
     def _cursor(self):
@@ -55,7 +55,13 @@ class AgeGraph:
                     cur.execute("CREATE EXTENSION IF NOT EXISTS age")
                     conn.commit()
                     self._ready = True
-                cur.execute("LOAD 'age'")
+                if self._can_load:
+                    try:
+                        with conn.transaction():
+                            cur.execute("LOAD 'age'")
+                    except psycopg.errors.InsufficientPrivilege:
+                        # Only a superuser may LOAD. A server shared with others preloads AGE instead.
+                        self._can_load = False
                 cur.execute('SET search_path = ag_catalog, "$user", public')
                 yield cur
         except psycopg.Error as e:
