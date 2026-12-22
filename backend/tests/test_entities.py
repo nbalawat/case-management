@@ -463,3 +463,5 @@ def test_the_demo_customer_onboarded_twice_is_found_by_its_ssn_and_birthday(clie
         [q] = [q for q in resolution.questions(s) if q["kind"] == "duplicate_customer" and REOPENED["meridian"] in q["right"]]
         assert q["score"] >= 0.9 and {"Same US Social Security or taxpayer number", "Same date of birth", "Same address"} <= set(q["reasons"])
         assert q["reasons"][0].startswith("Names are")  # written with a middle initial, so the name alone would never have found it
+        [mine] = [d for d in resolution.duplicates_of(s, q["left"].rpartition("(")[2].rstrip(")")) if d["candidate_id"] == q["id"]]
+        assert mine["reasons"] == q["reasons"]  # the customer page says why it asks

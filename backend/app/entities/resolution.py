@@ -326,5 +326,5 @@ def duplicates_of(s: Session, party_id: str) -> list[dict]:
                                                     (MatchCandidate.left_key == me) | (MatchCandidate.right_key == me))):
         other = c.right_key if c.left_key == me else c.left_key
         out.append({"party_id": other.partition(":")[2], "name": c.right_name if c.left_key == me else c.left_name, "status": c.status,
-                    "score": c.score, "candidate_id": c.id})
+                    "score": c.score, "reasons": c.reasons, "candidate_id": c.id})
     return out
