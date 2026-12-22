@@ -158,7 +158,7 @@ Pull requests opened with the workflow token do not trigger other workflows. If 
 
 ## What has been proven
 
-Run in this repository's CI (`.github/workflows/infra.yml`, `deploy-test.yml`) and before the pull request:
+Run in the full suite on the Mac Mini (`make check-full`, see `checks/README.md`):
 
 | Check | Result |
 |---|---|
@@ -169,8 +169,8 @@ Run in this repository's CI (`.github/workflows/infra.yml`, `deploy-test.yml`) a
 | TFLint (aws, azurerm, google rulesets) | clean |
 | Charts: lint, render, kubeconform strict against Kubernetes 1.33 and the operators' CRD schemas | every mode, the data chart and the policy chart |
 | Trivy config scan of the rendered charts | no HIGH or CRITICAL |
-| Chart installed on kind with policies enforced, migrated, served, upgraded | in CI, `deploy-test.yml` |
-| Kafka (Strimzi) and OpenSearch (operator) from the data chart becoming ready on kind | in CI, `deploy-test.yml` |
+| Chart installed on kind with policies enforced, migrated, served, upgraded | full suite, `checks/stages/kind-*.sh` |
+| Kafka (Strimzi) and OpenSearch (operator) from the data chart becoming ready on kind | full suite, `checks/stages/kind-*.sh` |
 
 ## What has never run
 

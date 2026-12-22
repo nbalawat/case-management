@@ -76,7 +76,7 @@ from the sibling chart `deploy/helm/caseforge-data`; cluster-wide policies from 
 
 ## What has and has not been run
 
-`.github/workflows/deploy-test.yml` installs this chart on a kind cluster with the caseforge Kyverno policies
+`checks/stages/kind-app.sh` (part of the full suite, `make check-full`) installs this chart on a kind cluster with the caseforge Kyverno policies
 enforced and the namespace held to the restricted pod security standard, waits for the migration hook and the pods,
 calls the API, and upgrades the release. A second job brings up `caseforge-data` (Kafka and OpenSearch through their
 operators) on kind. `deploy/scripts/check-charts.sh` lints and renders every chart and checks every object strictly
