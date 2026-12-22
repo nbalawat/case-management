@@ -269,3 +269,9 @@ def test_gathered_messages_not_yet_written_are_read_again_by_the_next_sink(world
     first.close()  # stopped while holding three it had not written
     out = LakeSink(world.bus, store, group="later").step()
     assert out[(T, "case_events")].rows == 3 and len(rows(store)) == 3
+
+
+def test_a_catalog_in_a_database_checks_its_connections_unless_told_not_to(tmp_path):
+    at = {"type": "sql", "uri": f"sqlite:///{tmp_path / 'catalog.db'}", "warehouse": f"file://{tmp_path / 'warehouse'}"}
+    assert IcebergStore(at)._catalog.engine.pool._pre_ping  # so a restarted database doesn't fail the next page
+    assert not IcebergStore({**at, "pool_pre_ping": "false"})._catalog.engine.pool._pre_ping
