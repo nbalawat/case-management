@@ -63,3 +63,14 @@ Each stage is one script in `checks/stages/` and runs inside the toolbox with th
   - `kind-data`
 
 After a tool version changes in `checks/toolbox.Dockerfile`, run once with `--rebuild`.
+
+## Tests that no stage runs yet
+
+These tests were skipped on GitHub Actions too. Each one needs a stack that the checks do not start yet:
+
+- `test_cdc.py` needs a Debezium Connect worker with the outbox connector registered.
+- `test_flink.py` needs a running Flink cluster.
+- The goAML tests in `test_filing_schemas.py` need the goAML schema files (`scripts/fetch-goaml-schema.sh`,
+  `TEST_GOAML_SCHEMA_DIR`).
+
+The summary's Tests column gives pytest's skipped count, so a pass never hides skips.

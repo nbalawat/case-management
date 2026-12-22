@@ -4,7 +4,7 @@ FROM python:3.13-slim-bookworm
 ARG TARGETARCH
 ARG HELM=v3.19.0 KUBECONFORM=v0.7.0 TOFU=1.11.5 TFLINT=v0.59.1 KIND=v0.30.0 KUBECTL=v1.33.0 CHECKOV=3.4.6
 LABEL io.caseforge.checks=toolbox
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git make shellcheck unzip xz-utils jq \
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git make shellcheck unzip xz-utils jq openjdk-17-jdk-headless \
  && rm -rf /var/lib/apt/lists/*
 COPY --from=ghcr.io/astral-sh/uv:0.11 /uv /uvx /usr/local/bin/
 COPY --from=node:22-bookworm-slim /usr/local/bin/node /usr/local/bin/

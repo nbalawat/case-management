@@ -134,8 +134,19 @@ def run_stage(stage: Stage, results: Path, container_results: str) -> dict:
         if stage.services:
             compose("--profile", "services", "rm", "--stop", "--force", "--volumes", *stage.services, log=log)
     seconds = round(time.monotonic() - started)
-    tail = log_path.read_text(errors="replace").strip().splitlines()[-1:] or [""]
-    return {"stage": stage.name, "what": stage.what, "passed": rc == 0, "seconds": seconds, "log": log_path.name, "last_line": tail[0][:200]}
+    text = log_path.read_text(errors="replace")
+    tail = text.strip().splitlines()[-1:] or [""]
+    return {"stage": stage.name, "what": stage.what, "passed": rc == 0, "seconds": seconds, "log": log_path.name, "last_line": tail[0][:200],
+            "tests": test_counts(text)}
+
+
+def test_counts(log: str) -> str:
+    """pytest's and vitest's own totals from a stage's log, so a pass that skipped tests says so."""
+    found = []
+    for line in log.splitlines():
+        if re.search(r"\d+ (passed|failed)", line) and (" in " in line or "Tests" in line):
+            found.append(re.sub(r"\x1b\[[0-9;]*m", "", line).strip(" =").split(" in ")[0])
+    return "; ".join(found[-3:])
 
 
 def write_summary(results: Path, suite: str, meta: dict, rows: list[dict]) -> bool:
@@ -145,9 +156,9 @@ def write_summary(results: Path, suite: str, meta: dict, rows: list[dict]) -> bo
     lines = [f"# {suite.title()} check: {'PASSED' if passed else 'FAILED'}", "",
              f"Commit `{meta['commit'][:12]}` on `{meta['branch']}`" + (" (with uncommitted changes)" if meta["uncommitted_changes"] else ""),
              f"Started {meta['started_at']}, finished {meta['finished_at']}.", "",
-             "| Stage | Result | Time | What it checks |", "|---|---|---|---|"]
+             "| Stage | Result | Time | Tests | What it checks |", "|---|---|---|---|---|"]
     for r in rows:
-        lines.append(f"| {r['stage']} | {'pass' if r['passed'] else '**FAIL**'} | {r['seconds'] // 60}m{r['seconds'] % 60:02d}s | {r['what']} |")
+        lines.append(f"| {r['stage']} | {'pass' if r['passed'] else '**FAIL**'} | {r['seconds'] // 60}m{r['seconds'] % 60:02d}s | {r['tests'] or '-'} | {r['what']} |")
     failed = [r for r in rows if not r["passed"]]
     if failed:
         lines += ["", "## Failures", ""] + [f"- **{r['stage']}**: see `{r['log']}`. Last line: `{r['last_line']}`" for r in failed]
