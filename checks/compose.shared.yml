@@ -1,0 +1,7 @@
+# Added for a stage that uses the Mac's shared services: the toolbox also joins their network. Only the toolbox does,
+# and nothing here defines, starts, stops or changes a shared container.
+services:
+  toolbox:
+    networks: [default, shared-services]
+networks:
+  shared-services: {external: true}

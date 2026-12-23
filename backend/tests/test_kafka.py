@@ -1,7 +1,7 @@
 """The backbone against a real Kafka broker: the bus contract, the relay and the inbound streams.
 
-Runs when TEST_KAFKA_URL names a disposable broker, for example TEST_KAFKA_URL=kafka://127.0.0.1:9092. Every test
-uses its own topic prefix, so a run leaves topics behind but never reads another run's messages.
+Runs when TEST_KAFKA_URL names a broker, for example TEST_KAFKA_URL=kafka://127.0.0.1:9092. Every test
+uses its own topic prefix and removes its topics and consumer groups afterwards, so the broker can be a shared one.
 """
 from __future__ import annotations
 
@@ -29,6 +29,21 @@ URL = os.getenv("TEST_KAFKA_URL", "")
 pytestmark = pytest.mark.skipif(not URL.startswith("kafka://"), reason="set TEST_KAFKA_URL to a disposable Kafka broker to run")
 
 
+def new_group() -> str:
+    """A consumer group no other test or project uses, under this test's own prefix so it can be removed afterwards."""
+    return f"{settings.event_topic_prefix}-g-{uuid.uuid4().hex}"
+
+
+def remove_mine(bus, prefix: str) -> None:
+    """Delete this test's topics and consumer groups, and nothing else on the broker."""
+    bus.delete_topics([t for t in bus.topics() if t.startswith(f"{prefix}.")])
+    admin = bus._admin()
+    groups = [g.group_id for g in admin.list_consumer_groups().result(15).valid if g.group_id.startswith(f"{prefix}-")]
+    if groups:
+        for fut in admin.delete_consumer_groups(groups).values():
+            fut.result(30)
+
+
 @pytest.fixture
 def world():
     saved = registry.swap({})
@@ -41,8 +56,10 @@ def world():
     db.onboard(OTHER)
     db.bus = connect()
     db.bus.ensure_topics(topics.topic(t, n) for t in (T, OTHER) for n in topics.ALL)
+    prefix = settings.event_topic_prefix
     yield db
     db.bus.close()
+    remove_mine(db.bus, prefix)
     object.__setattr__(settings, "event_bus_url", "")
     object.__setattr__(settings, "event_topic_prefix", old[2])
     appdb.engine, appdb.SessionLocal = old[0], old[1]
@@ -71,14 +88,14 @@ def steps(consumer, want, seconds=30):
 def test_a_message_keeps_its_key_value_and_headers(world):
     name = topics.topic(T, topics.ALERTS)
     assert world.bus.publish([Message(name, "P1", b'{"a":1}', {"content-type": "application/cloudevents+json", "id": "e1"})]) == 1
-    (got,) = read(world.bus.subscribe(f"g-{uuid.uuid4().hex}", topics.pattern(topics.ALERTS)), 1)
+    (got,) = read(world.bus.subscribe(new_group(), topics.pattern(topics.ALERTS)), 1)
     assert (got.topic, got.key, got.value) == (name, "P1", b'{"a":1}') and got.headers == {"content-type": "application/cloudevents+json", "id": "e1"}
 
 
 def test_messages_with_one_key_stay_in_order_across_partitions(world):
     name = topics.topic(T, topics.CASE_EVENTS)
     world.bus.publish(Message(name, f"case-{i % 7}", str(i).encode()) for i in range(700))
-    got = read(world.bus.subscribe(f"g-{uuid.uuid4().hex}", topics.pattern(topics.CASE_EVENTS)), 700)
+    got = read(world.bus.subscribe(new_group(), topics.pattern(topics.CASE_EVENTS)), 700)
     assert len(got) == 700 and len({x.partition for x in got}) > 1  # the topic really is spread out
     for k in range(7):
         mine = [int(x.value) for x in got if x.key == f"case-{k}"]
@@ -88,13 +105,13 @@ def test_messages_with_one_key_stay_in_order_across_partitions(world):
 def test_one_subscription_reads_every_clients_topic_of_its_kind_only(world):
     world.bus.publish([Message(topics.topic(T, topics.TRANSACTIONS), "a", b"1"), Message(topics.topic(OTHER, topics.TRANSACTIONS), "b", b"2"),
                        Message(topics.topic(T, topics.ALERTS_IN), "c", b"3")])
-    got = read(world.bus.subscribe(f"g-{uuid.uuid4().hex}", topics.pattern(topics.TRANSACTIONS)), 2)
+    got = read(world.bus.subscribe(new_group(), topics.pattern(topics.TRANSACTIONS)), 2)
     assert sorted(x.value for x in got) == [b"1", b"2"]
 
 
 def test_consumers_in_one_group_share_every_clients_topic(world):
     """Each client's topic is spread over the group's members, so adding consumers speeds up every client."""
-    group = f"g-{uuid.uuid4().hex}"
+    group = new_group()
     names = [topics.topic(t, topics.TRANSACTIONS) for t in (T, OTHER)]
     parts = world.bus.partitions(names[0])
     assert parts and parts >= 2, "the test needs topics with at least two partitions"
@@ -125,7 +142,7 @@ def test_kafka_config_can_choose_another_assignment_strategy(monkeypatch):
 
 
 def test_what_was_not_committed_is_delivered_again(world):
-    name, group = topics.topic(T, topics.ALERTS), f"g-{uuid.uuid4().hex}"
+    name, group = topics.topic(T, topics.ALERTS), new_group()
     world.bus.publish(Message(name, "k", str(i).encode()) for i in range(3))
     first = world.bus.subscribe(group, topics.pattern(topics.ALERTS))
     assert len(read(first, 3)) == 3
@@ -139,7 +156,7 @@ def test_what_was_not_committed_is_delivered_again(world):
 
 
 def test_rewinding_reads_again_from_the_last_commit_without_leaving_the_group(world):
-    name, group = topics.topic(T, topics.ALERTS), f"g-{uuid.uuid4().hex}"
+    name, group = topics.topic(T, topics.ALERTS), new_group()
     world.bus.publish(Message(name, "k", str(i).encode()) for i in range(4))
     sub = world.bus.subscribe(group, topics.pattern(topics.ALERTS))
     assert [x.value for x in read(sub, 4)] == [b"0", b"1", b"2", b"3"]
@@ -153,7 +170,7 @@ def test_rewinding_reads_again_from_the_last_commit_without_leaving_the_group(wo
 
 
 def test_rewinding_before_any_commit_starts_from_the_beginning(world):
-    name, group = topics.topic(T, topics.ALERTS), f"g-{uuid.uuid4().hex}"
+    name, group = topics.topic(T, topics.ALERTS), new_group()
     world.bus.publish(Message(name, "k", str(i).encode()) for i in range(3))
     sub = world.bus.subscribe(group, topics.pattern(topics.ALERTS))
     assert len(read(sub, 3)) == 3
@@ -183,7 +200,7 @@ def test_the_relay_publishes_the_outbox_to_kafka_in_order(world):
     write_events(world, 25, case="case-b")
     write_events(world, 5, OTHER, "case-k")
     assert relay.drain(world.bus, batch=10) == 55 and relay.drain(world.bus) == 0
-    got = read(world.bus.subscribe(f"g-{uuid.uuid4().hex}", topics.pattern(topics.CASE_EVENTS)), 55)
+    got = read(world.bus.subscribe(new_group(), topics.pattern(topics.CASE_EVENTS)), 55)
     assert len(got) == 55 and {x.headers["id"] for x in got} == {r.event_id for t in (T, OTHER) for r in outbox_rows(world, t)}
     for case in ("case-a", "case-b"):
         assert [json.loads(x.value)["data"]["payload"]["i"] for x in got if x.key == case] == list(range(25))
@@ -201,7 +218,7 @@ def test_payments_on_kafka_become_alerts_and_alert_events_on_kafka(world):
     with world.tenant(T) as s:
         assert sorted(s.scalars(select(m.Alert).where(m.Alert.scenario == "structuring")).one().txn_ids) == ["T0", "T1", "T2", "T3"]
     assert relay.drain(world.bus) > 0
-    (alert,) = read(world.bus.subscribe(f"g-{uuid.uuid4().hex}", topics.pattern(topics.ALERTS)), 1)
+    (alert,) = read(world.bus.subscribe(new_group(), topics.pattern(topics.ALERTS)), 1)
     body = json.loads(alert.value)
     assert alert.key == "P1" and body["type"].endswith(".alert.created") and body["data"]["scenario"] == "structuring"
 
@@ -209,7 +226,7 @@ def test_payments_on_kafka_become_alerts_and_alert_events_on_kafka(world):
 def test_a_consumer_that_restarts_without_committing_reloads_nothing_twice(world):
     customer(world)
     world.bus.publish(Message(topics.topic(T, topics.TRANSACTIONS), "P1", json.dumps(txn(i, amount=9100 + i)).encode()) for i in range(4))
-    group = f"g-{uuid.uuid4().hex}"
+    group = new_group()
     sub = world.bus.subscribe(group, topics.pattern(topics.TRANSACTIONS))
     assert len(read(sub, 4)) == 4
     sub.close()  # a consumer that died after reading
@@ -217,7 +234,7 @@ def test_a_consumer_that_restarts_without_committing_reloads_nothing_twice(world
     assert steps(c, 4).loaded == 4
     c.close()
     before = (count(world, m.Transaction), count(world, m.Alert), count(world, m.CaseEvent))
-    replay = StreamConsumer(world.bus, topics.TRANSACTIONS, group=f"g-{uuid.uuid4().hex}")  # sees the topic from the start
+    replay = StreamConsumer(world.bus, topics.TRANSACTIONS, group=new_group())  # sees the topic from the start
     out = steps(replay, 4)
     replay.close()
     assert (out.loaded, out.duplicates) == (0, 4) and (count(world, m.Transaction), count(world, m.Alert), count(world, m.CaseEvent)) == before
@@ -230,7 +247,7 @@ def test_bad_records_reach_the_dead_letter_topic_on_kafka(world):
     c = StreamConsumer(world.bus, topics.TRANSACTIONS)
     steps(c, 3)
     c.close()
-    got = read(world.bus.subscribe(f"g-{uuid.uuid4().hex}", topics.pattern(topics.DEAD_LETTER)), 2)
+    got = read(world.bus.subscribe(new_group(), topics.pattern(topics.DEAD_LETTER)), 2)
     assert sorted(x.headers["dl_reason"] for x in got) == ["customer GHOST is not known", "not valid JSON"]
     assert all(x.headers["dl_topic"] == name for x in got) and count(world, m.Transaction) == 1
 
@@ -254,7 +271,7 @@ def test_the_worker_loop_runs_relay_and_streams_together(world):
     stop = threading.Event()
     t = threading.Thread(target=worker.run, args=(world.bus, stop), daemon=True)
     t.start()
-    got = read(world.bus.subscribe(f"g-{uuid.uuid4().hex}", topics.pattern(topics.ALERTS)), 1, seconds=45)
+    got = read(world.bus.subscribe(new_group(), topics.pattern(topics.ALERTS)), 1, seconds=45)
     stop.set()
     t.join(20)
     assert not t.is_alive() and len(got) == 1 and json.loads(got[0].value)["data"]["scenario"] == "structuring"
@@ -276,7 +293,7 @@ def test_the_lake_is_filled_from_kafka_exactly_once(world, tmp_path):
             got += sum(w.rows + w.repeats for w in sink.step(timeout=1.0).values())
         return got
 
-    group = f"g-{uuid.uuid4().hex}"
+    group = new_group()
     first = LakeSink(world.bus, store, group=group)
     first._sub = world.bus.subscribe(group, topics.pattern_any([topics.CASE_EVENTS]))
     batch = read(first._sub, 35)
