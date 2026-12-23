@@ -24,6 +24,7 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -41,6 +42,14 @@ PROJECT = "caseforge-checks"
 SHARED_NETWORK = "shared-services"
 SHARED = {"kafka": ("shared-services-kafka-1", "CHECKS_KAFKA", "shared-kafka:9092"),
           "opensearch": ("shared-services-opensearch-1", "CHECKS_OPENSEARCH", "shared-opensearch:9200")}
+# Memory. Docker's is shared by every project on the Mac, so a full-suite stage starts only when its own cap fits in what
+# the others leave, less a reserve for them to grow into. The caps are enforced (mem_limit in compose.yml, `docker
+# update` on a kind node), so a stage that needs more fails by itself instead of squeezing another project.
+RESERVE_GIB = 4.0
+MAX_WORKERS, MIN_WORKERS = 6, 2  # pytest-xdist workers: each builds its own seeded app, so fewer workers need less memory
+BASE_GIB, WORKER_GIB = 1.0, 1.0
+KIND_MAX_GIB = 5.5  # a cluster gets what fits, up to this
+SERVICE_GIB = {"postgres": 0.75, "graph": 0.25, "kafka": 1.0, "opensearch": 1.25, "temporal": 1.0, "openbao": 0.25, "azurite": 0.25, "fakegcs": 0.25}
 ALL_PROFILES = ["--profile", "toolbox", "--profile", "services", "--profile", "temporal"]
 OWN_IMAGES = ["caseforge-checks-app:local", "caseforge-checks-flink:local"]
 OWN_KIND_PREFIX = "caseforge-checks-"
@@ -52,6 +61,19 @@ class Stage:
     what: str
     suites: tuple[str, ...]
     services: tuple[str, ...] = field(default=())  # started before the stage and removed after it
+    toolbox_gib: float = 1.5  # the toolbox container's cap in the full suite
+    parallel: bool = False  # pytest workers: the cap follows how many of them fit
+    kind_min_gib: float = 0.0  # also runs a kind cluster, which needs at least this much
+
+    def plan(self, room: float, own: list[str]) -> tuple[float, float, int, float]:
+        """What this stage may use with this much room: (GiB in all, GiB for the toolbox, workers, GiB for its cluster)."""
+        kind = max(self.kind_min_gib, min(KIND_MAX_GIB, room - self.toolbox_gib)) if self.kind_min_gib else 0.0
+        extra = sum(SERVICE_GIB[x] for x in own) + kind
+        if not self.parallel:
+            return extra + self.toolbox_gib, self.toolbox_gib, MAX_WORKERS, kind
+        workers = max(MIN_WORKERS, min(MAX_WORKERS, int((room - extra - BASE_GIB) / WORKER_GIB)))
+        toolbox = BASE_GIB + workers * WORKER_GIB
+        return extra + toolbox, toolbox, workers, kind
 
 
 SERVICES = ("postgres", "graph", "kafka", "opensearch", "temporal", "openbao", "azurite", "fakegcs")
@@ -61,9 +83,9 @@ STAGES = [
     Stage("frontend", "frontend lint, unit tests and build", ("quick", "full")),
     Stage("compose", "the demo Compose file is valid with every profile", ("quick", "full")),
     Stage("helm-render", "the app chart renders in every deployment mode and refuses what it must", ("quick", "full")),
-    Stage("backend-sqlite", "the whole backend suite on SQLite", ("full",)),
-    Stage("backend-temporal", "the whole suite with case workflows on a real Temporal", ("full",), ("temporal",)),
-    Stage("backend-services", "the backend on Postgres, Kafka, OpenSearch, AGE, Temporal, OpenBao, Azurite, fake GCS", ("full",), SERVICES),
+    Stage("backend-sqlite", "the whole backend suite on SQLite", ("full",), parallel=True),
+    Stage("backend-temporal", "the whole suite with case workflows on a real Temporal", ("full",), ("temporal",), parallel=True),
+    Stage("backend-services", "the backend on Postgres, Kafka, OpenSearch, AGE, Temporal, OpenBao, Azurite, fake GCS", ("full",), SERVICES, toolbox_gib=1.25),
     Stage("image", "the app image builds and starts as a non-root user", ("full",)),
     Stage("flink-image", "the Flink image builds with the name-matching function", ("full",)),
     Stage("infra-opentofu", "OpenTofu format, stamp contract, validate, mocked tests", ("full",)),
@@ -71,8 +93,8 @@ STAGES = [
     Stage("infra-tflint", "TFLint with the AWS, Azure and Google rulesets", ("full",)),
     Stage("infra-checkov", "Checkov security scan of the IaC", ("full",)),
     Stage("charts-strict", "every chart: lint, render, strict schemas, Trivy HIGH/CRITICAL", ("full",)),
-    Stage("kind-app", "app chart installs and upgrades on kind under enforced policies", ("full",)),
-    Stage("kind-data", "data chart (Strimzi Kafka, OpenSearch operator) becomes ready on kind", ("full",)),
+    Stage("kind-app", "app chart installs and upgrades on kind under enforced policies", ("full",), toolbox_gib=0.5, kind_min_gib=3.0),
+    Stage("kind-data", "data chart (Strimzi Kafka, OpenSearch operator) becomes ready on kind", ("full",), toolbox_gib=0.5, kind_min_gib=4.0),
 ]
 
 
@@ -98,17 +120,41 @@ def _gib(text: str) -> float:
     return float(m.group(1)) * scale.get(m.group(2), 0)
 
 
-def others_memory() -> tuple[float, list[str]]:
-    """Memory that other projects' running containers use now, and their names. Read only."""
-    rows = out(["docker", "stats", "--no-stream", "--format", "{{.Name}}\t{{.MemUsage}}"]).splitlines()
-    total, names = 0.0, []
-    for row in rows:
+def memory() -> tuple[float, dict[str, float]]:
+    """GiB that this project's checks use now, and what each other running container uses. Read only."""
+    own, others = 0.0, {}
+    for row in out(["docker", "stats", "--no-stream", "--format", "{{.Name}}\t{{.MemUsage}}"]).splitlines():
         name, _, usage = row.partition("\t")
-        if name.startswith(PROJECT) or name.startswith(OWN_KIND_PREFIX):
-            continue
-        total += _gib(usage.split("/")[0])
-        names.append(name)
-    return total, names
+        if name.startswith((PROJECT, OWN_KIND_PREFIX)):
+            own += _gib(usage.split("/")[0])
+        else:
+            others[name] = _gib(usage.split("/")[0])
+    return own, others
+
+
+def docker_total() -> float:
+    return _gib(out(["docker", "info", "--format", "{{.MemTotal}}"]) + "B")
+
+
+class Peak:
+    """The most memory a stage's containers used, sampled every few seconds while it runs."""
+
+    def __init__(self) -> None:
+        self.gib, self._stop = 0.0, threading.Event()
+        self._thread = threading.Thread(target=self._watch, daemon=True)
+
+    def _watch(self) -> None:
+        while not self._stop.is_set():
+            self.gib = max(self.gib, memory()[0])
+            self._stop.wait(1)
+
+    def __enter__(self) -> "Peak":
+        self._thread.start()
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self._stop.set()
+        self._thread.join(15)
 
 
 def compose(*args: str, log=None) -> int:
@@ -138,29 +184,42 @@ def clean_up(log) -> None:
             sh(["docker", "image", "rm", image], stdout=log, stderr=subprocess.STDOUT)
 
 
-def run_stage(stage: Stage, results: Path, container_results: str, shared: set[str] = frozenset()) -> dict:
+def run_stage(stage: Stage, results: Path, container_results: str, shared: set[str] = frozenset(), room: float | None = None) -> dict:
+    """Run one stage. With `room` (the full suite), it is capped to fit in that many GiB, or not run when it cannot be."""
     log_path = results / f"{stage.name}.log"
     started = time.monotonic()
     borrowed = [x for x in stage.services if x in shared]
     own = [x for x in stage.services if x not in shared]
     env = [arg for x in borrowed for arg in ("-e", f"{SHARED[x][1]}={SHARED[x][2]}")]
     toolbox = SHARED_COMPOSE if borrowed else COMPOSE
-    with log_path.open("w") as log:
+    caps = dict(os.environ)
+    if room is not None:
+        need, toolbox_gib, workers, kind_gib = stage.plan(room, own)
+        if need > room:
+            why = f"not run: it needs {need:.1f} GiB of Docker's memory and other projects leave {max(room, 0):.1f} GiB"
+            log_path.write_text(why + "\n")
+            return {"stage": stage.name, "what": stage.what, "passed": False, "not_run": True, "seconds": 0, "log": log_path.name,
+                    "last_line": why, "tests": "", "peak_gib": 0.0, "cap_gib": need}
+        caps["CHECKS_TOOLBOX_MEMORY"] = f"{int(toolbox_gib * 1024)}m"
+        env += ["-e", f"CHECKS_WORKERS={os.getenv('CHECKS_WORKERS') or workers}", "-e", f"CHECKS_KIND_MEMORY={int(kind_gib * 1024)}m"]
+    with log_path.open("w") as log, Peak() as peak:
         rc = 0
+        if room is not None:
+            print(f"Memory cap: {need:.2f} GiB, of {room:.2f} GiB free for checks. Workers: {workers if stage.parallel else '-'}.", file=log, flush=True)
         if stage.services:
             print(f"Own services: {', '.join(own) or 'none'}. Shared services: {', '.join(borrowed) or 'none'}.", file=log, flush=True)
         if own:
             rc = compose("--profile", "services", "up", "-d", "--wait", *own, log=log)
         if rc == 0:
             rc = sh([*toolbox, "--profile", "toolbox", "run", "--rm", "--no-deps", "-T", "-e", f"CHECKS_RESULTS={container_results}", *env,
-                     "toolbox", "bash", f"checks/stages/{stage.name}.sh"], stdout=log, stderr=subprocess.STDOUT).returncode
+                     "toolbox", "bash", f"checks/stages/{stage.name}.sh"], stdout=log, stderr=subprocess.STDOUT, env=caps).returncode
         if own:
             compose("--profile", "services", "rm", "--stop", "--force", "--volumes", *own, log=log)
     seconds = round(time.monotonic() - started)
     text = log_path.read_text(errors="replace")
     tail = text.strip().splitlines()[-1:] or [""]
     return {"stage": stage.name, "what": stage.what, "passed": rc == 0, "seconds": seconds, "log": log_path.name, "last_line": tail[0][:200],
-            "tests": test_counts(text)}
+            "tests": test_counts(text), "peak_gib": round(peak.gib, 2), "cap_gib": round(need, 2) if room is not None else None}
 
 
 def test_counts(log: str) -> str:
@@ -177,6 +236,10 @@ def test_counts(log: str) -> str:
     return "; ".join(found[-3:])
 
 
+def verdict(r: dict) -> str:
+    return "pass" if r["passed"] else "**NOT RUN**" if r.get("not_run") else "**FAIL**"
+
+
 def write_summary(results: Path, suite: str, meta: dict, rows: list[dict]) -> bool:
     passed = all(r["passed"] for r in rows)
     meta = {**meta, "suite": suite, "passed": passed, "finished_at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "stages": rows}
@@ -184,9 +247,10 @@ def write_summary(results: Path, suite: str, meta: dict, rows: list[dict]) -> bo
     lines = [f"# {suite.title()} check: {'PASSED' if passed else 'FAILED'}", "",
              f"Commit `{meta['commit'][:12]}` on `{meta['branch']}`" + (" (with uncommitted changes)" if meta["uncommitted_changes"] else ""),
              f"Started {meta['started_at']}, finished {meta['finished_at']}.", "",
-             "| Stage | Result | Time | Tests | What it checks |", "|---|---|---|---|---|"]
+             "| Stage | Result | Time | Peak memory | Tests | What it checks |", "|---|---|---|---|---|---|"]
     for r in rows:
-        lines.append(f"| {r['stage']} | {'pass' if r['passed'] else '**FAIL**'} | {r['seconds'] // 60}m{r['seconds'] % 60:02d}s | {r['tests'] or '-'} | {r['what']} |")
+        cap = f" of {r['cap_gib']:.1f}" if r.get("cap_gib") else ""
+        lines.append(f"| {r['stage']} | {verdict(r)} | {r['seconds'] // 60}m{r['seconds'] % 60:02d}s | {r.get('peak_gib', 0):.1f}{cap} GiB | {r['tests'] or '-'} | {r['what']} |")
     failed = [r for r in rows if not r["passed"]]
     if failed:
         lines += ["", "## Failures", ""] + [f"- **{r['stage']}**: see `{r['log']}`. Last line: `{r['last_line']}`" for r in failed]
@@ -201,10 +265,9 @@ def main(argv: list[str]) -> int:
     p.add_argument("--list", action="store_true", help="list the stages and exit")
     p.add_argument("--fail-fast", action="store_true", help="stop at the first failing stage")
     p.add_argument("--rebuild", action="store_true", help="build the toolbox image again (after a tool version changes)")
-    p.add_argument("--force", action="store_true", help="run the full suite even if other projects are using a lot of Docker memory")
-    p.add_argument("--max-other-gib", type=float, default=float(os.getenv("CHECKS_MAX_OTHER_GIB", "0")) or None,
-                   help="the full suite waits for you if other projects' containers use more than this "
-                        "(default: Docker's memory less 10.5 GiB, which the full suite needs at its peak)")
+    p.add_argument("--force", action="store_true", help="run the full suite without memory caps, whatever other projects are using")
+    p.add_argument("--reserve-gib", type=float, default=float(os.getenv("CHECKS_RESERVE_GIB", RESERVE_GIB)),
+                   help=f"Docker memory the full suite leaves free for other projects to grow into (default {RESERVE_GIB:g})")
     p.add_argument("--own-services", action="store_true", help="start this project's own Kafka and OpenSearch even if the Mac's shared ones are up")
     a = p.parse_args(argv)
     if a.list:
@@ -223,17 +286,6 @@ def main(argv: list[str]) -> int:
     if sh(["docker", "info"], capture_output=True).returncode != 0:
         print("Docker is not running. Start Docker Desktop and try again.")
         return 2
-    if a.max_other_gib is None:
-        total = _gib(out(["docker", "info", "--format", "{{.MemTotal}}"]) + "B")
-        a.max_other_gib = max(total - 10.5, 2.0)
-    if a.suite == "full" and not a.force:
-        used, names = others_memory()
-        if used > a.max_other_gib:
-            print(f"Other projects' containers are using {used:.1f} GiB of Docker's memory ({', '.join(names[:8])}).\n"
-                  f"The full suite needs several GiB of its own, so it is not starting now. Run it when they are idle, or\n"
-                  f"pass --force. Nothing of theirs has been touched.")
-            return 3
-
     state = ROOT / ".checks"
     (state / "cache" / "node_modules").mkdir(parents=True, exist_ok=True)
     lock = (state / "lock").open("w")
@@ -255,6 +307,7 @@ def main(argv: list[str]) -> int:
 
     rows: list[dict] = []
     shared = set() if a.own_services else shared_running()
+    total = docker_total()
     with (results / "setup.log").open("w") as log:
         build = ["--profile", "toolbox", "build", *(["--no-cache"] if a.rebuild else []), "toolbox"]
         if compose(*build, log=log) != 0:
@@ -263,9 +316,11 @@ def main(argv: list[str]) -> int:
     try:
         for stage in stages:
             print(f"  {stage.name:20} ", end="", flush=True)
-            row = run_stage(stage, results, f"/work/.checks/results/{results.name}", shared)
+            room = total - a.reserve_gib - sum(memory()[1].values()) if a.suite == "full" and not a.force else None
+            row = run_stage(stage, results, f"/work/.checks/results/{results.name}", shared, room)
             rows.append(row)
-            print(f"{'pass' if row['passed'] else 'FAIL'}  {row['seconds'] // 60}m{row['seconds'] % 60:02d}s", flush=True)
+            print(f"{verdict(row).strip('*')}  {row['seconds'] // 60}m{row['seconds'] % 60:02d}s  {row['peak_gib']:.1f} GiB"
+                  + (f"  ({row['last_line']})" if row.get("not_run") else ""), flush=True)
             if a.fail_fast and not row["passed"]:
                 break
     except KeyboardInterrupt:
