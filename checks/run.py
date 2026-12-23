@@ -31,7 +31,16 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 COMPOSE = ["docker", "compose", "-f", str(ROOT / "checks" / "compose.yml")]
+SHARED_COMPOSE = [*COMPOSE, "-f", str(ROOT / "checks" / "compose.shared.yml")]
 PROJECT = "caseforge-checks"
+# Services the Mac already runs for every project (network `shared-services`). A stage that needs one uses the shared
+# one when it is up, through names only these tests use, and starts its own when it is not. The rest stay this
+# project's own: the Postgres tests create and drop databases and roles, which needs a superuser; the graph tests need
+# a database of their own to drop graphs in; the Temporal tests would leave namespaces behind on a server that is
+# already near its memory limit.
+SHARED_NETWORK = "shared-services"
+SHARED = {"kafka": ("shared-services-kafka-1", "CHECKS_KAFKA", "shared-kafka:9092"),
+          "opensearch": ("shared-services-opensearch-1", "CHECKS_OPENSEARCH", "shared-opensearch:9200")}
 ALL_PROFILES = ["--profile", "toolbox", "--profile", "services", "--profile", "temporal"]
 OWN_IMAGES = ["caseforge-checks-app:local", "caseforge-checks-flink:local"]
 OWN_KIND_PREFIX = "caseforge-checks-"
@@ -106,6 +115,14 @@ def compose(*args: str, log=None) -> int:
     return sh([*COMPOSE, *args], stdout=log, stderr=subprocess.STDOUT if log else None).returncode
 
 
+def shared_running() -> set[str]:
+    """Which of SHARED are up and on the shared network now. Read only."""
+    if not out(["docker", "network", "inspect", "--format", "{{.Name}}", SHARED_NETWORK]):
+        return set()
+    up = out(["docker", "ps", "--filter", f"network={SHARED_NETWORK}", "--format", "{{.Names}}"]).split()
+    return {service for service, (container, _, _) in SHARED.items() if container in up}
+
+
 def clean_up(log) -> None:
     """Remove only what this project made: its Compose project, its kind clusters, the images its stages built."""
     clusters = [c for c in out(["docker", "ps", "-a", "--filter", "label=io.x-k8s.kind.cluster", "--format", "{{.Label \"io.x-k8s.kind.cluster\"}}"]).split()
@@ -121,18 +138,24 @@ def clean_up(log) -> None:
             sh(["docker", "image", "rm", image], stdout=log, stderr=subprocess.STDOUT)
 
 
-def run_stage(stage: Stage, results: Path, container_results: str) -> dict:
+def run_stage(stage: Stage, results: Path, container_results: str, shared: set[str] = frozenset()) -> dict:
     log_path = results / f"{stage.name}.log"
     started = time.monotonic()
+    borrowed = [x for x in stage.services if x in shared]
+    own = [x for x in stage.services if x not in shared]
+    env = [arg for x in borrowed for arg in ("-e", f"{SHARED[x][1]}={SHARED[x][2]}")]
+    toolbox = SHARED_COMPOSE if borrowed else COMPOSE
     with log_path.open("w") as log:
         rc = 0
         if stage.services:
-            rc = compose("--profile", "services", "up", "-d", "--wait", *stage.services, log=log)
+            print(f"Own services: {', '.join(own) or 'none'}. Shared services: {', '.join(borrowed) or 'none'}.", file=log, flush=True)
+        if own:
+            rc = compose("--profile", "services", "up", "-d", "--wait", *own, log=log)
         if rc == 0:
-            rc = compose("--profile", "toolbox", "run", "--rm", "--no-deps", "-T", "-e", f"CHECKS_RESULTS={container_results}",
-                         "toolbox", "bash", f"checks/stages/{stage.name}.sh", log=log)
-        if stage.services:
-            compose("--profile", "services", "rm", "--stop", "--force", "--volumes", *stage.services, log=log)
+            rc = sh([*toolbox, "--profile", "toolbox", "run", "--rm", "--no-deps", "-T", "-e", f"CHECKS_RESULTS={container_results}", *env,
+                     "toolbox", "bash", f"checks/stages/{stage.name}.sh"], stdout=log, stderr=subprocess.STDOUT).returncode
+        if own:
+            compose("--profile", "services", "rm", "--stop", "--force", "--volumes", *own, log=log)
     seconds = round(time.monotonic() - started)
     text = log_path.read_text(errors="replace")
     tail = text.strip().splitlines()[-1:] or [""]
@@ -182,6 +205,7 @@ def main(argv: list[str]) -> int:
     p.add_argument("--max-other-gib", type=float, default=float(os.getenv("CHECKS_MAX_OTHER_GIB", "0")) or None,
                    help="the full suite waits for you if other projects' containers use more than this "
                         "(default: Docker's memory less 10.5 GiB, which the full suite needs at its peak)")
+    p.add_argument("--own-services", action="store_true", help="start this project's own Kafka and OpenSearch even if the Mac's shared ones are up")
     a = p.parse_args(argv)
     if a.list:
         for s in STAGES:
@@ -230,6 +254,7 @@ def main(argv: list[str]) -> int:
     print(f"{a.suite} check of {meta['commit'][:12]} ({meta['branch']}): {len(stages)} stages. Results: {results.relative_to(ROOT)}")
 
     rows: list[dict] = []
+    shared = set() if a.own_services else shared_running()
     with (results / "setup.log").open("w") as log:
         build = ["--profile", "toolbox", "build", *(["--no-cache"] if a.rebuild else []), "toolbox"]
         if compose(*build, log=log) != 0:
@@ -238,7 +263,7 @@ def main(argv: list[str]) -> int:
     try:
         for stage in stages:
             print(f"  {stage.name:20} ", end="", flush=True)
-            row = run_stage(stage, results, f"/work/.checks/results/{results.name}")
+            row = run_stage(stage, results, f"/work/.checks/results/{results.name}", shared)
             rows.append(row)
             print(f"{'pass' if row['passed'] else 'FAIL'}  {row['seconds'] // 60}m{row['seconds'] % 60:02d}s", flush=True)
             if a.fail_fast and not row["passed"]:

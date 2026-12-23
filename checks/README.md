@@ -26,6 +26,15 @@ All tests and checks run here, in Docker, on the Mac Mini. No GitHub Actions run
   Images are `caseforge-checks-*:local`.
 - **No ports on the Mac:** checks reach their services by name on the project's own Docker network, so 5432, 8000
   and every other port stay free for other projects.
+- **Shared services:** `backend-services` uses the Mac's shared Kafka and OpenSearch when they are running, and starts
+  its own when they are not, or with `--own-services`.
+  - Tests use topics, consumer groups and indices named `cft` plus ten random hex digits, and remove them afterwards.
+    `checks/sweep_shared.py` removes what an interrupted run left. It touches no other names.
+  - Postgres stays separate: its tests create and drop databases and roles, which needs a superuser.
+  - Apache AGE stays separate: its tests drop graphs, and the project's role cannot create a database for them.
+  - Temporal stays separate: its tests would leave namespaces behind, and the shared server is near its memory limit.
+  - The shared versions are newer (Kafka 4.4, OpenSearch 3.10) than the ones in `checks/compose.yml` and
+    `docker-compose.yml` (3.9.1 and 2.19.1). Run with `--own-services` before a release to cover those too.
 - **Cleanup after every run, pass or fail:**
   - What is removed: the project's containers, networks and volumes, its kind clusters, and the images a stage built.
   - What is kept: the toolbox image, so the next run starts fast.
