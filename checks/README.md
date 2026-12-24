@@ -39,11 +39,15 @@ All tests and checks run here, in Docker, on the Mac Mini. No GitHub Actions run
   - What is removed: the project's containers, networks and volumes, its kind clusters, and the images a stage built.
   - What is kept: the toolbox image, so the next run starts fast.
   - Nothing that belongs to another project is stopped or removed.
-- **Memory:** Docker Desktop has 16 GB, shared by every project.
-  - The full suite does not start while other projects' containers use more than 6 GiB. Change the limit with
-    `--max-other-gib`, or skip the check with `--force`.
-  - Service-backed stages start their services only for that stage.
-  - The two kind clusters run one after the other, never together.
+- **Memory:** Docker's memory is shared by every project, so the full suite fits itself into what the others leave.
+  - It keeps 4 GiB free for other projects to grow into. Change that with `--reserve-gib`.
+  - Before each stage it reads what other containers use, and picks how many test workers fit (2 to 6). Fewer workers
+    take longer but run the same tests.
+  - Every container a stage starts has a hard memory limit, so a stage that needs more fails by itself instead of taking
+    memory from another project.
+  - A stage that cannot fit is marked NOT RUN, and the suite does not pass. Run it later with `--only`.
+  - The summary shows each stage's peak memory and its limit. `--force` turns the limits off.
+  - Service-backed stages start their services only for that stage, and the two kind clusters never run together.
 - **One run at a time** in this folder (a lock file).
 
 ## Stages

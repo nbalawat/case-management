@@ -10,11 +10,13 @@ x-pg: &pg-health
   interval: 3s
   retries: 30
 
+# The memory limits match SERVICE_GIB in run.py.
 services:
   toolbox:
     build: {context: ., dockerfile: toolbox.Dockerfile}
     image: caseforge-checks-toolbox:local
     working_dir: /work
+    mem_limit: ${CHECKS_TOOLBOX_MEMORY:-0}  # set by run.py for each stage of the full suite; 0 is no limit
     volumes:
       - ..:/work
       # Linux-only build output and caches live inside the project folder (.checks/), never in the Mac's own
@@ -32,13 +34,14 @@ services:
       HOME: /work/.checks/cache/home
       CHECKS_RESULTS: ${CHECKS_RESULTS:-/work/.checks/results/latest}
       CASEFORGE_NO_DOTENV: "1"
-      # pytest-xdist workers per stage. Each builds its own seeded app, so more workers cost Docker memory (16 GB is
-      # shared by every project on the Mac): with 6, the full suite peaked at about 6.5 GiB.
+      # pytest-xdist workers per stage. Each builds its own seeded app, so more workers cost Docker memory: with 6,
+      # the full suite peaked at about 6.5 GiB. In the full suite run.py picks how many fit beside other projects.
       CHECKS_WORKERS: ${CHECKS_WORKERS:-6}
     profiles: [toolbox]
 
   postgres:
     image: postgres:17-alpine
+    mem_limit: 768m
     networks: {default: {aliases: [checks-postgres]}}
     environment: {POSTGRES_USER: caseforge, POSTGRES_PASSWORD: checks-only, POSTGRES_DB: caseforge}
     tmpfs: [/var/lib/postgresql/data]
@@ -47,6 +50,7 @@ services:
 
   graph:
     image: apache/age:release_PG16_1.5.0
+    mem_limit: 256m
     networks: {default: {aliases: [checks-graph]}}
     environment: {POSTGRES_USER: caseforge, POSTGRES_PASSWORD: checks-only, POSTGRES_DB: graph}
     tmpfs: [/var/lib/postgresql/data]
@@ -55,6 +59,7 @@ services:
 
   kafka:
     image: apache/kafka:3.9.1
+    mem_limit: 1g
     networks: {default: {aliases: [checks-kafka]}}
     environment:
       KAFKA_NODE_ID: 1
@@ -77,6 +82,7 @@ services:
 
   opensearch:
     image: opensearchproject/opensearch:2.19.1
+    mem_limit: 1280m
     networks: {default: {aliases: [checks-opensearch]}}
     environment:
       discovery.type: single-node
@@ -88,13 +94,16 @@ services:
 
   temporal:
     image: temporalio/temporal:1.10.1
+    mem_limit: 1g
     networks: {default: {aliases: [checks-temporal]}}
-    command: [server, start-dev, --ip, 0.0.0.0]
+    # History goes to a file in the container: kept in memory it grows through the whole suite until the server stalls.
+    command: [server, start-dev, --ip, 0.0.0.0, --db-filename, /tmp/temporal.db]
     healthcheck: {test: ["CMD-SHELL", "temporal operator cluster health --address 127.0.0.1:7233 | grep -q SERVING"], interval: 3s, retries: 40}
     profiles: [services, temporal]
 
   openbao:
     image: openbao/openbao:2.7.3
+    mem_limit: 256m
     command: [server, -dev, -dev-root-token-id=checks-only, -dev-listen-address=0.0.0.0:8200]
     cap_add: [IPC_LOCK]
     environment: {BAO_ADDR: "http://127.0.0.1:8200"}
@@ -103,11 +112,13 @@ services:
 
   azurite:
     image: mcr.microsoft.com/azure-storage/azurite:3.38.0
+    mem_limit: 256m
     command: [azurite-blob, --blobHost, 0.0.0.0, --skipApiVersionCheck, --loose, --disableTelemetry]
     profiles: [services]
 
   fakegcs:
     image: fsouza/fake-gcs-server:1.52.2
+    mem_limit: 256m
     # The external URL is where it tells clients to send uploads; without it that is 0.0.0.0, which only works when the
     # client shares the emulator's host.
     command: [-scheme, http, -port, "4443", -backend, memory, -public-host, "fakegcs:4443", -external-url, "http://fakegcs:4443"]

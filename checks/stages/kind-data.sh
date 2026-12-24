@@ -47,9 +47,9 @@ for _ in $(seq 1 30); do
 done
 install_data() {
 helm upgrade --install data deploy/helm/caseforge-data -n cf-ci \
-  --set kafka.replicas=1 --set kafka.storageGi=5 --set kafka.resources.requests.memory=1Gi --set kafka.resources.limits.memory=1Gi \
+  --set kafka.replicas=1 --set kafka.storageGi=5 --set kafka.resources.requests.memory=768Mi --set kafka.resources.limits.memory=768Mi \
   --set search.replicas=1 --set search.diskSize=5Gi --set search.resources.requests.memory=1Gi \
-  --set search.resources.limits.memory=1536Mi --set search.jvm="-Xms512m -Xmx512m" \
+  --set search.resources.limits.memory=1280Mi --set search.jvm="-Xms512m -Xmx512m" \
   --set kafka.resources.requests.cpu=250m --set search.resources.requests.cpu=250m
 }
 install_data || { echo "Retrying the data chart once the webhook has settled"; sleep 20; install_data; }
